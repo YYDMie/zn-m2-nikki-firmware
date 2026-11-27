@@ -1,0 +1,27 @@
+#!/bin/sh
+# Non-secret baseline defaults applied on first boot of clean flash
+
+# 1. Hostname & Timezone
+uci set system.@system[0].hostname='ZN-M2'
+uci set system.@system[0].timezone='CST-8'
+uci set system.@system[0].zonename='Asia/Shanghai'
+uci commit system
+
+# 2. Unlock 4-core RPS/RFS (packet_steering=2 uses all CPUs on OpenWrt 25.12)
+uci set network.globals.packet_steering='2'
+uci set network.globals.steering_flows='128'
+uci commit network
+
+# 3. CPU frequency: schedutil up to 1608MHz (efuse ceiling, ~42C idle)
+if uci -q get cpufreq.cpufreq >/dev/null 2>&1; then
+  uci set cpufreq.cpufreq.governor0='schedutil'
+  uci set cpufreq.cpufreq.minfreq0='864000'
+  uci set cpufreq.cpufreq.maxfreq0='1608000'
+  uci set cpufreq.global.set='1'
+  uci commit cpufreq
+fi
+
+# 4. Prepare tmpfs directories for AdGuardHome querylog & stats (zero NAND wear)
+mkdir -p /tmp/agh-querylog /tmp/agh-stats
+
+exit 0

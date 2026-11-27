@@ -1,0 +1,152 @@
+name: Build ZN-M2 Minimal Firmware (ImmortalWrt 25.12 + Nikki)
+
+on:
+  workflow_dispatch:
+    inputs:
+      immortalwrt_ref:
+        description: "ImmortalWrt branch or tag (default: openwrt-25.12)"
+        required: false
+        default: "openwrt-25.12"
+        type: string
+      include_dae:
+        description: "Also include pure dae (eBPF) alongside Nikki for optional A/B testing"
+        required: false
+        default: false
+        type: boolean
+      release_tag:
+        description: "Optional GitHub Release tag (leave blank to auto-generate)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout firmware config repo
+        uses: actions/checkout@v4
+
+      - name: Maximize free disk space on runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Install ImmortalWrt build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar flex gawk \
+            gettext gcc-multilib g++-multilib git gnutls-dev gperf haveged help2man intltool \
+            lib32gcc-s1 libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev \
+            libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
+            libtool libyaml-dev libz-dev lld llvm lrzsz mkisofs msmtp nano ninja-build p7zip \
+            p7zip-full patch pkgconf python3 python3-pip python3-ply python3-docutils \
+            python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig \
+            texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd
+
+      - name: Clone ImmortalWrt (${{ inputs.immortalwrt_ref || 'openwrt-25.12' }})
+        run: |
+          REF="${{ inputs.immortalwrt_ref || 'openwrt-25.12' }}"
+          git clone --depth 1 --branch "$REF" https://github.com/immortalwrt/immortalwrt.git openwrt
+          echo "OPENWRT_COMMIT=$(git -C openwrt rev-parse --short HEAD)" >> "$GITHUB_ENV"
+
+      - name: Restore download cache (dl)
+        uses: actions/cache@v4
+        with:
+          path: openwrt/dl
+          key: dl-immortalwrt-${{ inputs.immortalwrt_ref || 'openwrt-25.12' }}-zn-m2-${{ hashFiles('configs/**') }}
+          restore-keys: |
+            dl-immortalwrt-${{ inputs.immortalwrt_ref || 'openwrt-25.12' }}-zn-m2-
+
+      - name: Patch ZN-M2 target & Nikki feed
+        run: |
+          chmod +x scripts/patch-zn-m2.sh scripts/post-feeds-tweak.sh
+          ./scripts/patch-zn-m2.sh "$PWD/openwrt" "$PWD"
+
+      - name: Update and install feeds
+        working-directory: openwrt
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Apply post-feeds Tailscale binary trim
+        run: ./scripts/post-feeds-tweak.sh "$PWD/openwrt"
+
+      - name: Prepare .config and custom baseline files
+        run: |
+          cp configs/zn_m2_nikki_minimal.seed openwrt/.config
+          if [ "${{ inputs.include_dae }}" = "true" ]; then
+            printf '%s\n' \
+              'CONFIG_PACKAGE_dae=y' \
+              'CONFIG_PACKAGE_luci-app-dae=y' \
+              'CONFIG_PACKAGE_v2ray-geoip=y' \
+              'CONFIG_PACKAGE_v2ray-geosite=y' >> openwrt/.config
+          fi
+          mkdir -p openwrt/files
+          cp -a files/* openwrt/files/
+          chmod +x openwrt/files/etc/uci-defaults/*
+          cd openwrt
+          rm -rf tmp
+          make defconfig
+          echo "=== Key Config Verification ==="
+          grep -E "^(CONFIG_TARGET_qualcommax_ipq60xx_DEVICE_zn_m2|CONFIG_PACKAGE_nikki|CONFIG_PACKAGE_mihomo-meta|CONFIG_PACKAGE_luci-app-nikki|CONFIG_PACKAGE_adguardhome|CONFIG_PACKAGE_tailscale|CONFIG_PACKAGE_kmod-tcp-bbr|CONFIG_PACKAGE_kmod-usb3|CONFIG_PACKAGE_kmod-fs-ext4|CONFIG_PACKAGE_etherwake|CONFIG_TARGET_SQUASHFS_BLOCK_SIZE)=" .config || true
+          echo "=== Confirm Wi-Fi / Bloat Excluded ==="
+          grep -E "(ath11k|wpad|ppp|btrfs|frpc|istore)" .config | grep "=y" || echo "OK: All Wi-Fi & bloat excluded"
+
+      - name: Download source tarballs
+        working-directory: openwrt
+        run: |
+          make download -j8
+          find dl -size -1024c -exec ls -l {} \; -exec rm -f {} \;
+
+      - name: Compile firmware
+        working-directory: openwrt
+        run: |
+          echo "Building with $(nproc) threads..."
+          make -j"$(nproc)" || make -j1 V=s
+
+      - name: Verify 96.5MiB NAND budget & generate summary
+        run: |
+          OUT_DIR="openwrt/bin/targets/qualcommax/ipq60xx"
+          SYSUPG="$(find "$OUT_DIR" -maxdepth 1 -name '*zn_m2*sysupgrade.bin' | head -n 1)"
+          MANIFEST="$(find "$OUT_DIR" -maxdepth 1 -name '*.manifest' | head -n 1)"
+          test -n "$SYSUPG" || { echo "ERROR: sysupgrade.bin not found!"; ls -la "$OUT_DIR"; exit 1; }
+
+          BYTES="$(stat -c%s "$SYSUPG")"
+          MIB="$(awk -v b="$BYTES" 'BEGIN{printf "%.2f", b/1048576}')"
+          FREE_MIB="$(awk -v m="$MIB" 'BEGIN{printf "%.2f", 90.58 - m}')"
+          PKG_COUNT="$(wc -l < "$MANIFEST" 2>/dev/null || echo 0)"
+
+          echo "Built: $(basename "$SYSUPG") = ${MIB} MiB (Est. remaining rootfs_data on 90.58 MiB UBI: ~${FREE_MIB} MiB, packages: ${PKG_COUNT})"
+          awk -v m="$MIB" 'BEGIN{ if (m > 80.0) { print "ERROR: Firmware exceeds safe 80 MiB NAND ceiling!"; exit 1 } }'
+
+          mkdir -p dist
+          cp -a "$OUT_DIR"/*zn_m2* "$OUT_DIR"/sha256sums dist/ || true
+          [ -n "$MANIFEST" ] && cp -a "$MANIFEST" dist/
+          printf '%s\n' \
+            "# ZN-M2 Minimal Firmware Build Summary" \
+            "- **Base**: ImmortalWrt \`${{ inputs.immortalwrt_ref || 'openwrt-25.12' }}\` (\`${OPENWRT_COMMIT}\`)" \
+            "- **Target**: \`qualcommax/ipq60xx\` (\`zn_m2\`, No-WiFi, USB3 + ext4 kept)" \
+            "- **Proxy Core**: Nikki (\`mihomo-meta\`) + AdGuardHome + Tailscale (trimmed single-binary)" \
+            "- **Sysupgrade Size**: **${MIB} MiB** / 90.58 MiB usable UBI ceiling (est. free \`rootfs_data\`: **~${FREE_MIB} MiB**)" \
+            "- **Installed Packages**: ${PKG_COUNT}" > dist/BUILD_SUMMARY.md
+          cat dist/BUILD_SUMMARY.md
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zn-m2-nikki-immortalwrt-25.12-${{ env.OPENWRT_COMMIT }}
+          path: dist/
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag || format('zn-m2-nikki-{0}', env.OPENWRT_COMMIT) }}
+          name: ZN-M2 Minimal (ImmortalWrt 25.12 + Nikki) - ${{ env.OPENWRT_COMMIT }}
+          body_path: dist/BUILD_SUMMARY.md
+          files: dist/*
