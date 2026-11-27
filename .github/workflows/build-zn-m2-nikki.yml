@@ -58,9 +58,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: openwrt/dl
-          key: dl-immortalwrt-${{ inputs.immortalwrt_ref || 'openwrt-25.12' }}-zn-m2-${{ hashFiles('configs/**') }}
+          key: dl-v2-immortalwrt-${{ inputs.immortalwrt_ref || 'openwrt-25.12' }}-zn-m2-${{ hashFiles('configs/**') }}
           restore-keys: |
-            dl-immortalwrt-${{ inputs.immortalwrt_ref || 'openwrt-25.12' }}-zn-m2-
+            dl-v2-immortalwrt-${{ inputs.immortalwrt_ref || 'openwrt-25.12' }}-zn-m2-
 
       - name: Patch ZN-M2 target & Nikki feed
         run: |
@@ -101,7 +101,7 @@ jobs:
         working-directory: openwrt
         run: |
           make download -j8
-          find dl -size -1024c -exec ls -l {} \; -exec rm -f {} \;
+          find dl -maxdepth 1 -type f -size -1024c -exec ls -l {} \; -exec rm -f {} \;
 
       - name: Compile firmware
         working-directory: openwrt
