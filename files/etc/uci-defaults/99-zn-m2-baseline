@@ -1,5 +1,6 @@
 #!/bin/sh
-# Non-secret baseline defaults applied on first boot of clean flash
+# Non-secret side-router baseline defaults applied on first boot of clean flash
+# Ready out of the box as a 4-port wired side-router: 100.0.0.2/24 -> gateway 100.0.0.1
 
 # 1. Hostname & Timezone
 uci set system.@system[0].hostname='ZN-M2'
@@ -7,12 +8,81 @@ uci set system.@system[0].timezone='CST-8'
 uci set system.@system[0].zonename='Asia/Shanghai'
 uci commit system
 
-# 2. Unlock 4-core RPS/RFS (packet_steering=2 uses all CPUs on OpenWrt 25.12)
+# 2. Pure Wired Side-Router Network (All 4 GbE ports bridged to br-lan, blind-plug ready)
+uci -q delete network.wan
+uci -q delete network.wan6
+uci -q delete network.globals.ula_prefix
+
+if [ "$(uci -q get network.@device[0].name)" = "br-lan" ]; then
+  uci -q delete network.@device[0].ports
+  for p in lan1 lan2 lan3 wan; do
+    uci add_list network.@device[0].ports="$p"
+  done
+fi
+
+uci set network.lan.proto='static'
+uci set network.lan.ipaddr='100.0.0.2'
+uci set network.lan.netmask='255.255.255.0'
+uci set network.lan.gateway='100.0.0.1'
+uci set network.lan.peerdns='0'
+uci set network.lan.delegate='0'
+uci -q delete network.lan.ip6assign
+uci -q delete network.lan.dns
+uci add_list network.lan.dns='100.0.0.1'
+uci add_list network.lan.dns='223.5.5.5'
+
+# Pre-define tailscale interface for isolated firewall zone
+uci set network.tailscale='interface'
+uci set network.tailscale.proto='none'
+uci set network.tailscale.device='tailscale0'
+
+# 3. Unlock 4-core RPS/RFS (packet_steering=2 uses all CPUs on OpenWrt 25.12)
 uci set network.globals.packet_steering='2'
 uci set network.globals.steering_flows='128'
 uci commit network
 
-# 3. CPU frequency: schedutil up to 1608MHz (efuse ceiling, ~42C idle)
+# 4. Disable LAN DHCPv4 / DHCPv6 / RA (never conflict with main router 100.0.0.1)
+uci set dhcp.lan.ignore='1'
+uci set dhcp.lan.dhcpv4='disabled'
+uci set dhcp.lan.dhcpv6='disabled'
+uci set dhcp.lan.ra='disabled'
+uci -q delete dhcp.lan.ra_flags
+uci commit dhcp
+
+# 5. Side-router Firewall: LAN NAT + isolated tailscale zone (avoid DNS hijack loop)
+uci set firewall.@defaults[0].input='ACCEPT'
+uci set firewall.@defaults[0].output='ACCEPT'
+uci set firewall.@defaults[0].forward='ACCEPT'
+uci set firewall.@defaults[0].fullcone='0'
+
+if [ "$(uci -q get firewall.@zone[0].name)" = "lan" ]; then
+  uci set firewall.@zone[0].input='ACCEPT'
+  uci set firewall.@zone[0].output='ACCEPT'
+  uci set firewall.@zone[0].forward='ACCEPT'
+  uci set firewall.@zone[0].masq='1'
+  uci set firewall.@zone[0].mtu_fix='1'
+fi
+
+if ! uci -q get firewall.tailscale >/dev/null 2>&1; then
+  uci set firewall.tailscale='zone'
+  uci set firewall.tailscale.name='tailscale'
+  uci set firewall.tailscale.input='ACCEPT'
+  uci set firewall.tailscale.output='ACCEPT'
+  uci set firewall.tailscale.forward='ACCEPT'
+  uci set firewall.tailscale.masq='0'
+  uci add_list firewall.tailscale.network='tailscale'
+
+  uci set firewall.ts_to_lan='forwarding'
+  uci set firewall.ts_to_lan.src='tailscale'
+  uci set firewall.ts_to_lan.dest='lan'
+
+  uci set firewall.lan_to_ts='forwarding'
+  uci set firewall.lan_to_ts.src='lan'
+  uci set firewall.lan_to_ts.dest='tailscale'
+fi
+uci commit firewall
+
+# 6. CPU frequency: schedutil up to 1608MHz (efuse ceiling, ~42C idle)
 if uci -q get cpufreq.cpufreq >/dev/null 2>&1; then
   uci set cpufreq.cpufreq.governor0='schedutil'
   uci set cpufreq.cpufreq.minfreq0='864000'
@@ -21,7 +91,7 @@ if uci -q get cpufreq.cpufreq >/dev/null 2>&1; then
   uci commit cpufreq
 fi
 
-# 4. Prepare tmpfs directories for AdGuardHome querylog & stats (zero NAND wear)
+# 7. Prepare tmpfs directories for AdGuardHome querylog & stats (zero NAND wear)
 mkdir -p /tmp/agh-querylog /tmp/agh-stats
 
 exit 0

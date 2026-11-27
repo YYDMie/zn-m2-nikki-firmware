@@ -146,7 +146,7 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ inputs.release_tag || format('zn-m2-nikki-{0}', env.OPENWRT_COMMIT) }}
-          name: ZN-M2 Minimal (ImmortalWrt 25.12 + Nikki) - ${{ env.OPENWRT_COMMIT }}
+          tag_name: ${{ inputs.release_tag || format('zn-m2-nikki-{0}-r{1}', env.OPENWRT_COMMIT, github.run_number) }}
+          name: ZN-M2 Side-Router Minimal (ImmortalWrt 25.12 + Nikki) - ${{ env.OPENWRT_COMMIT }} r${{ github.run_number }}
           body_path: dist/BUILD_SUMMARY.md
           files: dist/*

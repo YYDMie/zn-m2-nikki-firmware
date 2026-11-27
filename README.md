@@ -39,12 +39,13 @@
 
 1. **刷前二次确认备份**：先将当前路由器 `/etc/config`、`tailscaled.state`、`AdGuardHome.yaml` 等核心配置导出备份到电脑或独立存储盘。
 2. **拔掉旧 Extroot U 盘**：在刷机后重启瞬间物理拔出旧 Extroot U 盘（`sysupgrade -n` 会通过 `nand_do_upgrade` 彻底重建 `ubi0_2`，清除旧裂脑 `fstab`）。
-3. **纯净刷入**：上传 `*zn_m2-squashfs-sysupgrade.bin` 后勾选 **“不保留配置”**（或有线 SSH 执行 `sysupgrade -n /tmp/...sysupgrade.bin`）。
-4. **开机基础恢复（默认 `192.168.1.1`）**：
-   - 将 LAN 改为你的旁路由静态 IP（网关指向上级主路由），并关闭 LAN DHCPv4/v6；
-   - 恢复 `Tailscale`（还原 `/etc/tailscale/tailscaled.state` + 通告内网段 + 开启 SSH，建议为 `tailscale0` 单独建防火墙区避免 `:53` 被误劫持）；
-   - 配置 `AdGuardHome`（关闭 `querylog.file_enabled`、`dir_path` 指向 `/tmp/agh-*`、过滤库留 `/etc/adguardhome` 7 天更新；若内网使用非 RFC1918 网段请补充 `private_networks` 并关闭 `whois`）；
-   - 配置 `Nikki`（透明代理模式选 TProxy 或 Mix，**务必在绕过列表放行局域网段、`100.64.0.0/10` 及 `tailscaled` 进程/端口 `41641`**，再导入你的节点配置）。
+3. **纯净刷入**：上传 `*zn_m2-squashfs-sysupgrade.bin` 后勾选 **“不保留配置”**（或 SSH 执行 `sysupgrade -n /tmp/...sysupgrade.bin`），重启时拔掉旧 Extroot U 盘。
+4. **开机即旁路由（免拔主路由网线、免直连改 IP）**：
+   - 出厂已默认预设为旁路由 **`100.0.0.2/24`**、网关 **`100.0.0.1`**、**4 个千兆网口全并入 `br-lan`（盲插任意口即通）**、已关闭 LAN DHCPv4/v6（不与主路由冲突）、已预建独立 `tailscale` 防火墙区域；
+   - 等待约 1 分钟开机完成，直接在局域网内访问 **`http://100.0.0.2`** 或 `ssh root@100.0.0.2`；
+   - 恢复 `Tailscale`（还原 `/etc/tailscale/tailscaled.state` + 通告 `100.0.0.0/24` + 开启 SSH）；
+   - 配置 `AdGuardHome`（关闭 `querylog.file_enabled`、`dir_path` 指向 `/tmp/agh-*`、过滤库留 `/etc/adguardhome` 7 天更新；设置 `private_networks: [100.0.0.0/24]` 并关闭 `whois`）；
+   - 配置 `Nikki`（透明代理模式选 TProxy 或 Mix，**务必在绕过列表放行 `100.0.0.0/24`、`100.64.0.0/10` 及 `tailscaled` 进程/端口 `41641`**，再导入你的节点配置）。
 5. **救砖兜底**：本机已刷不死 U-Boot `21.12.18`，若遇异常断电按住 Reset 上电访问 `192.168.1.1` 即可网页刷回旧固件。
 
 ---
