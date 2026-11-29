@@ -4,7 +4,6 @@
 
 #include "ipq6018-512m.dtsi"
 #include "ipq6018-ess.dtsi"
-#include "ipq6018-cp-cpu.dtsi"
 
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/input.h>
@@ -235,7 +234,32 @@
 	label = "wan";
 };
 
-/* Pure wired side-router build: disable Wi-Fi radio to keep ~42C & zero ath11k IRQ overhead */
+/* Pure wired build: disable Wi-Fi radio to keep low thermals & zero ath11k IRQ overhead */
 &wifi {
 	status = "disabled";
+};
+
+/* ZN-M2 has no MP5496/RPM PMIC; disable RPM so cpufreq-dt probes cleanly on fixed rail */
+&rpm {
+	status = "disabled";
+};
+
+/* Unlock IPQ6000 overclock OPPs up to 1.608 GHz for actively-cooled ZN-M2.
+ * Keep 1.8 GHz masked out (<0x1>) to avoid fixed-rail boot instability. */
+&cpu_opp_table {
+	opp-1320000000 {
+		opp-supported-hw = <0xf>;
+	};
+
+	opp-1440000000 {
+		opp-supported-hw = <0xf>;
+	};
+
+	opp-1512000000 {
+		opp-supported-hw = <0xf>;
+	};
+
+	opp-1608000000 {
+		opp-supported-hw = <0xf>;
+	};
 };

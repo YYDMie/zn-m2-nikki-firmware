@@ -93,9 +93,9 @@ jobs:
           rm -rf tmp
           make defconfig
           echo "=== Key Config Verification ==="
-          grep -E "^(CONFIG_TARGET_qualcommax_ipq60xx_DEVICE_zn_m2|CONFIG_PACKAGE_nikki|CONFIG_PACKAGE_mihomo-meta|CONFIG_PACKAGE_luci-app-nikki|CONFIG_PACKAGE_adguardhome|CONFIG_PACKAGE_tailscale|CONFIG_PACKAGE_kmod-tcp-bbr|CONFIG_PACKAGE_kmod-usb3|CONFIG_PACKAGE_kmod-fs-ext4|CONFIG_PACKAGE_etherwake|CONFIG_TARGET_SQUASHFS_BLOCK_SIZE)=" .config || true
+          grep -E "^(CONFIG_TARGET_qualcommax_ipq60xx_DEVICE_zn_m2|CONFIG_PACKAGE_nikki|CONFIG_PACKAGE_mihomo-meta|CONFIG_PACKAGE_luci-app-nikki|CONFIG_PACKAGE_adguardhome|CONFIG_PACKAGE_tailscale|CONFIG_PACKAGE_ppp|CONFIG_PACKAGE_ppp-mod-pppoe|CONFIG_PACKAGE_odhcpd-ipv6only|CONFIG_PACKAGE_kmod-tcp-bbr|CONFIG_PACKAGE_kmod-usb3|CONFIG_PACKAGE_kmod-fs-ext4|CONFIG_PACKAGE_etherwake|CONFIG_TARGET_SQUASHFS_BLOCK_SIZE)=" .config || true
           echo "=== Confirm Wi-Fi / Bloat Excluded ==="
-          grep -E "(ath11k|wpad|ppp|btrfs|frpc|istore)" .config | grep "=y" || echo "OK: All Wi-Fi & bloat excluded"
+          grep -E "(ath11k|wpad|btrfs|frpc|istore)" .config | grep "=y" || echo "OK: All Wi-Fi & bloat excluded"
 
       - name: Download source tarballs
         working-directory: openwrt
@@ -147,6 +147,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.release_tag || format('zn-m2-nikki-{0}-r{1}', env.OPENWRT_COMMIT, github.run_number) }}
-          name: ZN-M2 Side-Router Minimal (ImmortalWrt 25.12 + Nikki) - ${{ env.OPENWRT_COMMIT }} r${{ github.run_number }}
+          name: ZN-M2 Main/Side-Router Minimal (ImmortalWrt 25.12 + Nikki + PPPoE/IPv6 + 1.6GHz) - ${{ env.OPENWRT_COMMIT }} r${{ github.run_number }}
           body_path: dist/BUILD_SUMMARY.md
           files: dist/*

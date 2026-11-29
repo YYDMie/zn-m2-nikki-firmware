@@ -35,7 +35,9 @@ fi
 echo ">>> [3/5] Registering zn,m2 in 02_network and platform.sh"
 NET_FILE="$OPENWRT_DIR/target/linux/qualcommax/ipq60xx/base-files/etc/board.d/02_network"
 if ! grep -q "zn,m2" "$NET_FILE"; then
-  sed -i '/qihoo,360v6)/i\\tzn,m2|\\' "$NET_FILE"
+  # Patch ONLY the first occurrence (ipq60xx_setup_interfaces), NOT ipq60xx_setup_macs
+  # (ZN-M2 has no 'factory' MTD partition; matching setup_macs yields corrupt wan macaddr ':')
+  sed -i '0,/qihoo,360v6)/s/qihoo,360v6)/zn,m2|\\\n\tqihoo,360v6)/' "$NET_FILE"
 fi
 
 UPG_FILE="$OPENWRT_DIR/target/linux/qualcommax/ipq60xx/base-files/lib/upgrade/platform.sh"
