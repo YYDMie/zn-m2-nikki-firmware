@@ -93,6 +93,7 @@ jobs:
             openwrt/files/etc/uci-defaults/* \
             openwrt/files/etc/init.d/* \
             openwrt/files/usr/local/bin/*
+          [ -f openwrt/files/www/login/index.html ] && chmod 0644 openwrt/files/www/login/index.html
           for s in openwrt/files/etc/uci-defaults/* openwrt/files/etc/init.d/* openwrt/files/usr/local/bin/*; do
             sh -n "$s"
           done
@@ -100,7 +101,7 @@ jobs:
           rm -rf tmp
           make defconfig
           echo "=== Key Config Verification ==="
-          grep -E "^(CONFIG_TARGET_qualcommax_ipq60xx_DEVICE_zn_m2|CONFIG_PACKAGE_nikki|CONFIG_PACKAGE_mihomo-meta|CONFIG_PACKAGE_luci-app-nikki|CONFIG_PACKAGE_adguardhome|CONFIG_PACKAGE_tailscale|CONFIG_PACKAGE_ppp|CONFIG_PACKAGE_ppp-mod-pppoe|CONFIG_PACKAGE_odhcpd-ipv6only|CONFIG_PACKAGE_luci-app-cpufreq|CONFIG_PACKAGE_dnsmasq-full|CONFIG_PACKAGE_firewall4|CONFIG_PACKAGE_kmod-tcp-bbr|CONFIG_PACKAGE_kmod-usb3|CONFIG_PACKAGE_kmod-fs-ext4|CONFIG_PACKAGE_etherwake|CONFIG_TARGET_SQUASHFS_BLOCK_SIZE)=" .config || true
+          grep -E "^(CONFIG_TARGET_qualcommax_ipq60xx_DEVICE_zn_m2|CONFIG_PACKAGE_nikki|CONFIG_PACKAGE_mihomo-meta|CONFIG_PACKAGE_luci-app-nikki|CONFIG_PACKAGE_adguardhome|CONFIG_PACKAGE_tailscale|CONFIG_PACKAGE_ppp|CONFIG_PACKAGE_ppp-mod-pppoe|CONFIG_PACKAGE_odhcpd-ipv6only|CONFIG_PACKAGE_luci-app-cpufreq|CONFIG_PACKAGE_luci-ssl-openssl|CONFIG_PACKAGE_irqbalance|CONFIG_PACKAGE_conntrack|CONFIG_PACKAGE_dnsmasq-full|CONFIG_PACKAGE_firewall4|CONFIG_PACKAGE_kmod-tcp-bbr|CONFIG_PACKAGE_kmod-usb3|CONFIG_PACKAGE_kmod-fs-ext4|CONFIG_PACKAGE_etherwake|CONFIG_TARGET_SQUASHFS_BLOCK_SIZE)=" .config || true
           echo "=== Confirm Wi-Fi / Bloat Excluded ==="
           grep -E "(ath11k|wpad|btrfs|frpc|istore)" .config | grep "=y" || echo "OK: All Wi-Fi & bloat excluded"
 

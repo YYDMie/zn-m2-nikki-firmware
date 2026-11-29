@@ -1,15 +1,18 @@
 #!/bin/sh
 # Non-secret Main-Router Edition baseline defaults for ZN-M2 (upgrade-safe!)
-# - Always runs idempotent housekeeping (clean legacy macaddr ':', RPS/RFS,
-#   cpufreq if unset, tmpfs dirs/perms, service enablement, watchdog cron).
-# - Applies full Main-Router factory-reset defaults (100.0.0.1/24, PPPoE+IPv6,
-#   hardened fw4, AdGuardHome starter YAML, optimized Nikki UCI) ONLY on clean
-#   factory/reset boot when network.lan.ipaddr is stock 192.168.1.1 or empty,
-#   so config-preserving sysupgrade NEVER overwrites PPPoE credentials, static
-#   leases, AdGuardHome/Nikki/Tailscale state, or custom configs.
+# - Part 1 always runs idempotent housekeeping & safe upgrade migrations
+#   (unshadow ROM-managed system scripts, RPS/RFS, persistent odhcpd RFC 9096
+#   PIO + 1492 RA MTU, irqbalance, HTTPS LuCI alongside HTTP, distfeeds 404
+#   cleanup, Nikki CN-first + GeoIP fallback DNS, AGH DoH canaries & bind fix,
+#   tmpfs dirs/perms, service enablement, watchdog cron) WITHOUT ever touching
+#   PPPoE creds, static leases, Dropbear password auth, or user secrets/profiles.
+# - Part 2 applies full Main-Router factory-reset defaults (100.0.0.1/24,
+#   PPPoE+IPv6, hardened fw4, starter AGH YAML, optimized Nikki UCI with strong
+#   random /dev/urandom secrets) ONLY on clean factory/reset boot when
+#   network.lan.ipaddr is stock 192.168.1.1 or empty.
 
 # =====================================================================
-# Part 1: Always-on idempotent housekeeping (safe on every upgrade)
+# Part 1: Always-on idempotent housekeeping & upgrade-safe migrations
 # =====================================================================
 
 # 1.1 Clean any corrupt legacy macaddr ':' caused by earlier 02_network patch
@@ -17,18 +20,59 @@ for sec in $(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.maca
 	uci -q delete "network.${sec}.macaddr"
 done
 
-# 1.2 Unlock 4-core RPS/RFS packet steering
+# 1.2 Auto-unshadow ROM-managed baseline files on sysupgrade so new ROM fixes activate
+for f in \
+	/etc/sysctl.d/99-zn-m2-perf.conf \
+	/etc/nftables.d/20-m2-dns-guard.nft \
+	/etc/init.d/agh-tmpfs \
+	/usr/local/bin/m2-watchdog.sh \
+	/etc/sysupgrade.conf \
+	/www/login/index.html
+do
+	if [ -f "/rom$f" ] && ! cmp -s "/rom$f" "$f" 2>/dev/null; then
+		mkdir -p "$(dirname "$f")"
+		cp -fp "/rom$f" "$f"
+	fi
+done
+chmod +x /etc/init.d/agh-tmpfs /usr/local/bin/m2-watchdog.sh 2>/dev/null
+[ -f /www/login/index.html ] && chmod 644 /www/login/index.html 2>/dev/null
+
+# 1.3 Unlock 4-core RPS/RFS packet steering
 uci set network.globals.packet_steering='2'
 uci set network.globals.steering_flows='128'
 uci commit network
 
-# 1.3 Ensure cron log level silences routine watchdog cron.err noise if unset
+# 1.4 Persistent odhcpd RFC 9096 PIO (zero periodic flash wear) + PPPoE 1492 RA MTU + dnsmasq notinterface
+mkdir -p /etc/odhcpd-piodir
+if uci -q get dhcp.odhcpd >/dev/null 2>&1; then
+	uci set dhcp.odhcpd.piodir='/etc/odhcpd-piodir'
+fi
+if uci -q get dhcp.lan >/dev/null 2>&1; then
+	uci set dhcp.lan.ra_mtu='1492'
+	uci set dhcp.lan.max_preferred_lifetime='10m'
+	uci set dhcp.lan.max_valid_lifetime='30m'
+fi
+if uci -q get dhcp.@dnsmasq[0] >/dev/null 2>&1; then
+	cur_ni=" $(uci -q get dhcp.@dnsmasq[0].notinterface) "
+	for ni in wan wan6 modem tailscale tailscale0 nikki; do
+		case "$cur_ni" in
+			*" $ni "*) ;;
+			*)
+				uci add_list dhcp.@dnsmasq[0].notinterface="$ni"
+				cur_ni="${cur_ni}${ni} "
+				;;
+		esac
+	done
+fi
+uci commit dhcp
+
+# 1.5 Ensure cron log level silences routine watchdog cron.err noise if unset
 if [ -z "$(uci -q get system.@system[0].cronloglevel)" ]; then
 	uci set system.@system[0].cronloglevel='9'
 	uci commit system
 fi
 
-# 1.4 CPU frequency: schedutil 864..1608MHz (only if maxfreq0 not yet configured)
+# 1.6 CPU frequency: schedutil 864..1608MHz (only if maxfreq0 not yet configured)
 if uci -q get cpufreq.cpufreq >/dev/null 2>&1; then
 	if [ -z "$(uci -q get cpufreq.cpufreq.maxfreq0)" ]; then
 		uci set cpufreq.cpufreq.governor0='schedutil'
@@ -39,17 +83,128 @@ if uci -q get cpufreq.cpufreq >/dev/null 2>&1; then
 	fi
 fi
 
-# 1.5 Prepare RAM-backed tmpfs dirs for AdGuardHome querylog & stats (zero NAND wear)
+# 1.7 Enable irqbalance to distribute EDMA RX/TX & BAM hardware IRQs across cores
+if uci -q get irqbalance.irqbalance >/dev/null 2>&1; then
+	uci set irqbalance.irqbalance.enabled='1'
+	uci set irqbalance.irqbalance.interval='10'
+	uci commit irqbalance
+fi
+
+# 1.8 LuCI uhttpd: keep HTTP :80 alongside HTTPS :443 (never force redirect / never lock out)
+if uci -q get uhttpd.main >/dev/null 2>&1; then
+	uci set uhttpd.main.redirect_https='0'
+	if [ -z "$(uci -q get uhttpd.main.listen_https)" ]; then
+		uci add_list uhttpd.main.listen_https='0.0.0.0:443'
+		uci add_list uhttpd.main.listen_https='[::]:443'
+	fi
+	uci commit uhttpd
+fi
+
+# 1.9 Prune non-existent upstream APK 404 feeds (/nikki/ and /video/)
+if [ -f /etc/apk/repositories.d/distfeeds.list ]; then
+	sed -i -E '/\/(nikki|video)\/packages\.adb$/d' /etc/apk/repositories.d/distfeeds.list
+fi
+
+# 1.10 Safe Nikki alignments & CN-first + GeoIP fallback DNS anti-leak (never touches profiles/secrets/enabled)
+if [ -f /etc/config/nikki ]; then
+	uci set nikki.mixin.dns_cache_algorithm='arc'
+	uci set nikki.proxy.fake_ip_ping_hijack='0'
+	uci set nikki.mixin.sniffer_ignore_domain_name='1'
+	for dom in 'Mijia Cloud' '+.push.apple.com'; do
+		if ! uci -q show nikki.mixin.sniffer_ignore_domain_names 2>/dev/null | grep -Fq "'$dom'"; then
+			uci add_list nikki.mixin.sniffer_ignore_domain_names="$dom"
+		fi
+	done
+	uci set nikki.mixin.mixin_file_content='1'
+
+	# Migrate legacy overseas default nameserver (1.1.1.1/8.8.8.8 without fallback) to CN AliDNS + overseas fallback
+	has_fallback=0
+	i=0
+	while uci -q get "nikki.@nameserver[$i]" >/dev/null 2>&1; do
+		if [ "$(uci -q get "nikki.@nameserver[$i].type")" = "fallback" ]; then
+			has_fallback=1
+			break
+		fi
+		i=$((i + 1))
+	done
+	if [ "$has_fallback" = "0" ]; then
+		i=0
+		while uci -q get "nikki.@nameserver[$i]" >/dev/null 2>&1; do
+			if [ "$(uci -q get "nikki.@nameserver[$i].type")" = "nameserver" ]; then
+				ns_cur="$(uci -q get "nikki.@nameserver[$i].nameserver")"
+				case "$ns_cur" in
+					*1.1.1.1*|*8.8.8.8*)
+						uci -q delete "nikki.@nameserver[$i].nameserver"
+						uci add_list "nikki.@nameserver[$i].nameserver=https://223.5.5.5/dns-query"
+						uci add_list "nikki.@nameserver[$i].nameserver=https://223.6.6.6/dns-query"
+						;;
+				esac
+			fi
+			i=$((i + 1))
+		done
+		sec="$(uci add nikki nameserver)"
+		uci set "nikki.${sec}.enabled=1"
+		uci set "nikki.${sec}.type=fallback"
+		uci add_list "nikki.${sec}.nameserver=https://1.1.1.1/dns-query"
+		uci add_list "nikki.${sec}.nameserver=https://8.8.8.8/dns-query"
+	fi
+	uci commit nikki
+
+	# Ensure /etc/nikki/mixin.yaml has GeoIP fallback-filter + snssdk.com CN direct anti-leak
+	mkdir -p /etc/nikki
+	if [ ! -s /etc/nikki/mixin.yaml ]; then
+		cat <<'EOF' > /etc/nikki/mixin.yaml
+# ZN-M2 Main-Router Nikki Mixin (GeoIP fallback-filter & uncategorized CN direct)
+dns:
+  fallback-filter:
+    geoip: true
+    geoip-code: CN
+    ipcidr:
+      - 240.0.0.0/4
+      - 0.0.0.0/32
+  nameserver-policy:
+    '+.snssdk.com':
+      - https://223.5.5.5/dns-query
+      - https://223.6.6.6/dns-query
+nikki-rules:
+  - DOMAIN-SUFFIX,snssdk.com,DIRECT
+EOF
+	elif command -v yq >/dev/null 2>&1; then
+		yq -M -i '
+			(. // {}) |
+			.dns = (.dns // {}) |
+			.dns."nameserver-policy" = (.dns."nameserver-policy" // {}) |
+			(if (.dns | has("fallback-filter")) then . else .dns."fallback-filter" = {"geoip": true, "geoip-code": "CN", "ipcidr": ["240.0.0.0/4", "0.0.0.0/32"]} end) |
+			(if (.dns."nameserver-policy" | has("+.snssdk.com")) then . else .dns."nameserver-policy"."+.snssdk.com" = ["https://223.5.5.5/dns-query", "https://223.6.6.6/dns-query"] end) |
+			(if ((.nikki-rules // []) | contains(["DOMAIN-SUFFIX,snssdk.com,DIRECT"])) then . else .nikki-rules = ["DOMAIN-SUFFIX,snssdk.com,DIRECT"] + (.nikki-rules // []) end)
+		' /etc/nikki/mixin.yaml 2>/dev/null
+	fi
+fi
+
+# 1.11 Safe AdGuardHome alignments on existing config (never touches auth/filters/upstreams)
+if [ -f /etc/adguardhome/adguardhome.yaml ] && command -v yq >/dev/null 2>&1; then
+	yq -M -i '
+		(if ((.dns.bind_hosts | length) == 2 and .dns.bind_hosts[0] == "0.0.0.0" and .dns.bind_hosts[1] == "::") then .dns.bind_hosts = ["0.0.0.0"] else . end) |
+		.user_rules = (.user_rules // []) |
+		(if (.user_rules | contains(["||use-application-dns.net^"])) then . else .user_rules += ["||use-application-dns.net^"] end) |
+		(if (.user_rules | contains(["||dns.nextdns.io^"])) then . else .user_rules += ["||dns.nextdns.io^"] end) |
+		(if (.user_rules | contains(["||dns.adguard-dns.com^"])) then . else .user_rules += ["||dns.adguard-dns.com^"] end)
+	' /etc/adguardhome/adguardhome.yaml 2>/dev/null
+	chown adguardhome:adguardhome /etc/adguardhome/adguardhome.yaml 2>/dev/null
+	chmod 600 /etc/adguardhome/adguardhome.yaml 2>/dev/null
+fi
+
+# 1.12 Prepare RAM-backed tmpfs dirs for AdGuardHome querylog & stats (zero NAND wear)
 mkdir -p /tmp/agh-querylog /tmp/agh-stats
 chown adguardhome:adguardhome /tmp/agh-querylog /tmp/agh-stats 2>/dev/null
 chmod 750 /tmp/agh-querylog /tmp/agh-stats
 
-# 1.6 Enable core Main-Router services (idempotent symlinks in /etc/rc.d)
-for svc in agh-tmpfs cpufreq cron dnsmasq odhcpd adguardhome; do
+# 1.13 Enable core Main-Router services (idempotent symlinks in /etc/rc.d)
+for svc in agh-tmpfs cpufreq cron dnsmasq odhcpd adguardhome irqbalance; do
 	[ -x "/etc/init.d/$svc" ] && /etc/init.d/"$svc" enable
 done
 
-# 1.7 Register lightweight watchdog cron entry if absent
+# 1.14 Register lightweight watchdog cron entry if absent
 mkdir -p /etc/crontabs
 touch /etc/crontabs/root
 if ! grep -Fq "/usr/local/bin/m2-watchdog.sh" /etc/crontabs/root; then
@@ -78,7 +233,15 @@ case "$LAN_IP" in
 		done
 		uci commit system
 
-		# --- 2.2 Network: br-lan (lan1-3), 100.0.0.1/24, ULA, PPPoE WAN, IPv6 /60, modem alias, tailscale ---
+		# --- 2.2 Dropbear: LAN-only SSH with password + key login enabled ---
+		if uci -q get dropbear.@dropbear[0] >/dev/null 2>&1; then
+			uci set dropbear.@dropbear[0].Interface='lan'
+			uci set dropbear.@dropbear[0].PasswordAuth='on'
+			uci set dropbear.@dropbear[0].RootPasswordAuth='on'
+			uci commit dropbear
+		fi
+
+		# --- 2.3 Network: br-lan (lan1-3), 100.0.0.1/24, ULA, PPPoE WAN, IPv6 /60, modem alias, tailscale ---
 		uci set network.globals.packet_steering='2'
 		uci set network.globals.steering_flows='128'
 		uci set network.globals.ula_prefix='fd2e:9a84:6c12::/48'
@@ -145,7 +308,7 @@ case "$LAN_IP" in
 		uci set network.tailscale.device='tailscale0'
 		uci commit network
 
-		# --- 2.3 DHCP & DNS: dnsmasq on :5353 (LAN/lo only) + DHCPv4 + odhcpd IPv6 RA/DHCPv6 ---
+		# --- 2.4 DHCP & DNS: dnsmasq on :5353 (LAN/lo only) + DHCPv4 + odhcpd IPv6 RA/DHCPv6 ---
 		uci set dhcp.@dnsmasq[0].port='5353'
 		uci set dhcp.@dnsmasq[0].noresolv='1'
 		uci set dhcp.@dnsmasq[0].localuse='0'
@@ -158,7 +321,7 @@ case "$LAN_IP" in
 		uci -q delete dhcp.@dnsmasq[0].server
 		uci add_list dhcp.@dnsmasq[0].server='/0.0.100.in-addr.arpa/'
 		uci -q delete dhcp.@dnsmasq[0].notinterface
-		for ni in wan wan6 modem; do
+		for ni in wan wan6 modem tailscale tailscale0 nikki; do
 			uci add_list dhcp.@dnsmasq[0].notinterface="$ni"
 		done
 		uci set dhcp.@dnsmasq[0].cachesize='8000'
@@ -166,6 +329,8 @@ case "$LAN_IP" in
 		uci set dhcp.@dnsmasq[0].use_stale_cache='3600'
 		uci set dhcp.@dnsmasq[0].nonegcache='1'
 		uci set dhcp.@dnsmasq[0].ednspacket_max='1232'
+
+		uci set dhcp.odhcpd.piodir='/etc/odhcpd-piodir'
 
 		uci set dhcp.lan='dhcp'
 		uci set dhcp.lan.interface='lan'
@@ -185,6 +350,9 @@ case "$LAN_IP" in
 		uci set dhcp.lan.ra_mininterval='30'
 		uci set dhcp.lan.ra_maxinterval='120'
 		uci set dhcp.lan.ra_lifetime='1800'
+		uci set dhcp.lan.ra_mtu='1492'
+		uci set dhcp.lan.max_preferred_lifetime='10m'
+		uci set dhcp.lan.max_valid_lifetime='30m'
 		uci -q delete dhcp.lan.dns
 		uci add_list dhcp.lan.dns='fd2e:9a84:6c12::1'
 
@@ -193,7 +361,7 @@ case "$LAN_IP" in
 		uci set dhcp.wan.ignore='1'
 		uci commit dhcp
 
-		# --- 2.4 Firewall: hardened Main-Router fw4 + isolated tailscale zone + WAN UDP 41641 ---
+		# --- 2.5 Firewall: hardened Main-Router fw4 + isolated tailscale zone + WAN UDP 41641 ---
 		uci set firewall.@defaults[0].input='REJECT'
 		uci set firewall.@defaults[0].output='ACCEPT'
 		uci set firewall.@defaults[0].forward='DROP'
@@ -268,7 +436,7 @@ case "$LAN_IP" in
 		done
 		uci commit firewall
 
-		# --- 2.5 AdGuardHome: UCI + clean non-secret starter YAML (prevents first-boot :53 lockout!) ---
+		# --- 2.6 AdGuardHome: UCI + clean non-secret starter YAML (prevents first-boot :53 lockout!) ---
 		if [ -f /etc/config/adguardhome ]; then
 			uci set adguardhome.config.enabled='1'
 			uci set adguardhome.config.config_file='/etc/adguardhome/adguardhome.yaml'
@@ -352,6 +520,10 @@ filtering:
   filtering_enabled: true
   protection_enabled: true
   filters_update_interval: 168
+user_rules:
+  - "||use-application-dns.net^"
+  - "||dns.nextdns.io^"
+  - "||dns.adguard-dns.com^"
 dhcp:
   enabled: false
   local_domain_name: lan
@@ -369,7 +541,7 @@ EOF
 			chmod 600 /etc/adguardhome/adguardhome.yaml
 		fi
 
-		# --- 2.6 Tailscale: non-secret baseline UCI ---
+		# --- 2.7 Tailscale: non-secret baseline UCI ---
 		if uci -q get tailscale.settings >/dev/null 2>&1; then
 			uci set tailscale.settings.port='41641'
 			uci set tailscale.settings.state_file='/etc/tailscale/tailscaled.state'
@@ -377,9 +549,20 @@ EOF
 			uci commit tailscale
 		fi
 
-		# --- 2.7 Nikki: optimized Main-Router UCI (kept disabled until user imports profile) ---
+		# --- 2.8 Nikki: optimized Main-Router UCI (kept disabled until user imports profile) ---
 		if [ -f /etc/config/nikki ]; then
 			uci set nikki.config.enabled='0'
+
+			# Generate strong 24-char random hex secrets on fresh install (prevents 99_init_nikki 6-digit fallback)
+			rand_api="$(hexdump -vn12 -e '1/1 "%02x"' /dev/urandom 2>/dev/null)"
+			rand_auth="$(hexdump -vn12 -e '1/1 "%02x"' /dev/urandom 2>/dev/null)"
+			if [ "${#rand_api}" -ge 16 ] && [ "${#rand_auth}" -ge 16 ]; then
+				uci set nikki.mixin.api_secret="$rand_api"
+				if uci -q get nikki.@authentication[0] >/dev/null 2>&1; then
+					uci set nikki.@authentication[0].password="$rand_auth"
+				fi
+				uci -q delete nikki.config.init
+			fi
 
 			uci set nikki.procd.env_go_mem_limit='200MiB'
 			uci set nikki.procd.rlimit_nofile_soft='65536'
@@ -395,11 +578,16 @@ EOF
 			uci set nikki.mixin.dns_respect_rules='1'
 			uci set nikki.mixin.dns_nameserver='1'
 			uci set nikki.mixin.dns_nameserver_policy='1'
+			uci set nikki.mixin.mixin_file_content='1'
 			uci set nikki.mixin.geodata_loader='memconservative'
 			uci set nikki.mixin.sniffer='1'
 			uci set nikki.mixin.sniffer_sniff_dns_mapping='1'
 			uci set nikki.mixin.sniffer_sniff_pure_ip='1'
 			uci set nikki.mixin.sniffer_sniff='1'
+			uci set nikki.mixin.sniffer_ignore_domain_name='1'
+			uci -q delete nikki.mixin.sniffer_ignore_domain_names
+			uci add_list nikki.mixin.sniffer_ignore_domain_names='Mijia Cloud'
+			uci add_list nikki.mixin.sniffer_ignore_domain_names='+.push.apple.com'
 			uci set nikki.mixin.tun_enabled='1'
 			uci set nikki.mixin.tun_stack='mixed'
 			uci set nikki.mixin.tun_dns_hijack='0'
@@ -445,7 +633,7 @@ EOF
 			uci set "nikki.${sec}.dns=1"
 			uci set "nikki.${sec}.proxy=1"
 
-			# Public split DoH nameservers (all 4 types required when dns_respect_rules=1)
+			# CN-first split DoH nameservers + overseas GeoIP fallback (paired with mixin.yaml fallback-filter)
 			while uci -q delete nikki.@nameserver[0]; do :; done
 			sec="$(uci add nikki nameserver)"
 			uci set "nikki.${sec}.enabled=1"
@@ -466,6 +654,11 @@ EOF
 			sec="$(uci add nikki nameserver)"
 			uci set "nikki.${sec}.enabled=1"
 			uci set "nikki.${sec}.type=nameserver"
+			uci add_list "nikki.${sec}.nameserver=https://223.5.5.5/dns-query"
+			uci add_list "nikki.${sec}.nameserver=https://223.6.6.6/dns-query"
+			sec="$(uci add nikki nameserver)"
+			uci set "nikki.${sec}.enabled=1"
+			uci set "nikki.${sec}.type=fallback"
 			uci add_list "nikki.${sec}.nameserver=https://1.1.1.1/dns-query"
 			uci add_list "nikki.${sec}.nameserver=https://8.8.8.8/dns-query"
 
