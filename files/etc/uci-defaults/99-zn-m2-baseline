@@ -294,18 +294,26 @@ dns:
   bind_hosts:
     - 0.0.0.0
   port: 53
+  ratelimit: 0
   serve_plain_dns: true
+  enable_dnssec: false
   hostsfile_enabled: true
   refuse_any: true
+  upstream_mode: load_balance
   cache_enabled: true
   cache_size: 16777216
+  cache_ttl_min: 60
+  cache_ttl_max: 86400
   cache_optimistic: true
+  cache_optimistic_answer_ttl: 30s
+  cache_optimistic_max_age: 12h
   upstream_dns:
     - "[/lan/0.0.100.in-addr.arpa/2.1.c.6.4.8.a.9.e.2.d.f.ip6.arpa/]127.0.0.1:5353"
     - https://223.5.5.5/dns-query
-    - https://120.53.53.53/dns-query
+    - https://223.6.6.6/dns-query
   bootstrap_dns:
     - 223.5.5.5
+    - 223.6.6.6
     - 119.29.29.29
   local_ptr_upstreams:
     - 127.0.0.1:5353
@@ -380,6 +388,7 @@ EOF
 			uci set nikki.mixin.log_level='warning'
 			uci set nikki.mixin.ipv6='1'
 			uci set nikki.mixin.dns_enabled='1'
+			uci set nikki.mixin.dns_cache_algorithm='arc'
 			uci set nikki.mixin.dns_listen='[::]:1053'
 			uci set nikki.mixin.dns_ipv6='1'
 			uci set nikki.mixin.dns_mode='redir-host'
@@ -442,17 +451,18 @@ EOF
 			uci set "nikki.${sec}.enabled=1"
 			uci set "nikki.${sec}.type=default-nameserver"
 			uci add_list "nikki.${sec}.nameserver=223.5.5.5"
+			uci add_list "nikki.${sec}.nameserver=223.6.6.6"
 			uci add_list "nikki.${sec}.nameserver=119.29.29.29"
 			sec="$(uci add nikki nameserver)"
 			uci set "nikki.${sec}.enabled=1"
 			uci set "nikki.${sec}.type=proxy-server-nameserver"
-			uci add_list "nikki.${sec}.nameserver=https://120.53.53.53/dns-query"
-			uci add_list "nikki.${sec}.nameserver=https://1.12.12.12/dns-query"
+			uci add_list "nikki.${sec}.nameserver=https://223.5.5.5/dns-query"
+			uci add_list "nikki.${sec}.nameserver=https://223.6.6.6/dns-query"
 			sec="$(uci add nikki nameserver)"
 			uci set "nikki.${sec}.enabled=1"
 			uci set "nikki.${sec}.type=direct-nameserver"
 			uci add_list "nikki.${sec}.nameserver=https://223.5.5.5/dns-query"
-			uci add_list "nikki.${sec}.nameserver=https://120.53.53.53/dns-query"
+			uci add_list "nikki.${sec}.nameserver=https://223.6.6.6/dns-query"
 			sec="$(uci add nikki nameserver)"
 			uci set "nikki.${sec}.enabled=1"
 			uci set "nikki.${sec}.type=nameserver"
@@ -462,9 +472,9 @@ EOF
 			while uci -q delete nikki.@nameserver_policy[0]; do :; done
 			sec="$(uci add nikki nameserver_policy)"
 			uci set "nikki.${sec}.enabled=1"
-			uci set "nikki.${sec}.matcher=geosite:private,cn"
+			uci set "nikki.${sec}.matcher=geosite:private,cn,geolocation-cn,category-collaborate-cn"
 			uci add_list "nikki.${sec}.nameserver=https://223.5.5.5/dns-query"
-			uci add_list "nikki.${sec}.nameserver=https://120.53.53.53/dns-query"
+			uci add_list "nikki.${sec}.nameserver=https://223.6.6.6/dns-query"
 			sec="$(uci add nikki nameserver_policy)"
 			uci set "nikki.${sec}.enabled=1"
 			uci set "nikki.${sec}.matcher=geosite:geolocation-!cn"

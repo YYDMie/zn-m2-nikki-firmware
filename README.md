@@ -26,7 +26,7 @@
 
 ## 二、两种升级/恢复模式（升级保配 & 恢复出厂两不误）
 
-### 1. 保留配置升级（如 `r4 → r5`）
+### 1. 保留配置升级（如 `r4/r5 → r6`）
 
 - 刷入 `*zn_m2-squashfs-sysupgrade.bin` 并**勾选保留配置**（`sysupgrade` 不加 `-n`）；
 - 内置 `/etc/sysupgrade.conf` 精准保留 UCI 配置、AdGuardHome 规则/配置、Nikki 订阅/规则、Tailscale 状态、SSH 公钥、crontab 与自定义脚本（不固化 ROM 二进制与 Nikki 内置脚本）；
