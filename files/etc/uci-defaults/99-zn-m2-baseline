@@ -83,9 +83,10 @@ if uci -q get cpufreq.cpufreq >/dev/null 2>&1; then
 	fi
 fi
 
-# 1.7 Enable irqbalance to distribute EDMA RX/TX & BAM hardware IRQs across cores
+# 1.7 Enable irqbalance to distribute hardware IRQs across per-core L1 domains (shared-L2 IPQ6000)
 if uci -q get irqbalance.irqbalance >/dev/null 2>&1; then
 	uci set irqbalance.irqbalance.enabled='1'
+	uci set irqbalance.irqbalance.deepestcache='1'
 	uci set irqbalance.irqbalance.interval='10'
 	uci commit irqbalance
 fi
