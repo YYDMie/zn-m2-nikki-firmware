@@ -1,0 +1,15 @@
+#!/bin/sh /etc/rc.common
+# Prepare RAM-backed tmpfs dirs for AdGuardHome querylog & stats (zero NAND wear)
+# Runs before adguardhome (START=19) so ujail rw bind-mounts succeed cleanly.
+
+START=15
+
+boot() {
+	mkdir -p /tmp/agh-querylog /tmp/agh-stats
+	chown adguardhome:adguardhome /tmp/agh-querylog /tmp/agh-stats
+	chmod 750 /tmp/agh-querylog /tmp/agh-stats
+}
+
+start() {
+	boot
+}

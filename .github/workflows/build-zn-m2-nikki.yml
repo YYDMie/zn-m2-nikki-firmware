@@ -1,4 +1,4 @@
-name: Build ZN-M2 Minimal Firmware (ImmortalWrt 25.12 + Nikki)
+name: Build ZN-M2 Main-Router Firmware (ImmortalWrt 25.12 + Nikki)
 
 on:
   workflow_dispatch:
@@ -65,6 +65,7 @@ jobs:
       - name: Patch ZN-M2 target & Nikki feed
         run: |
           chmod +x scripts/patch-zn-m2.sh scripts/post-feeds-tweak.sh
+          for s in scripts/patch-zn-m2.sh scripts/post-feeds-tweak.sh; do bash -n "$s"; done
           ./scripts/patch-zn-m2.sh "$PWD/openwrt" "$PWD"
 
       - name: Update and install feeds
@@ -88,12 +89,18 @@ jobs:
           fi
           mkdir -p openwrt/files
           cp -a files/* openwrt/files/
-          chmod +x openwrt/files/etc/uci-defaults/*
+          chmod +x \
+            openwrt/files/etc/uci-defaults/* \
+            openwrt/files/etc/init.d/* \
+            openwrt/files/usr/local/bin/*
+          for s in openwrt/files/etc/uci-defaults/* openwrt/files/etc/init.d/* openwrt/files/usr/local/bin/*; do
+            sh -n "$s"
+          done
           cd openwrt
           rm -rf tmp
           make defconfig
           echo "=== Key Config Verification ==="
-          grep -E "^(CONFIG_TARGET_qualcommax_ipq60xx_DEVICE_zn_m2|CONFIG_PACKAGE_nikki|CONFIG_PACKAGE_mihomo-meta|CONFIG_PACKAGE_luci-app-nikki|CONFIG_PACKAGE_adguardhome|CONFIG_PACKAGE_tailscale|CONFIG_PACKAGE_ppp|CONFIG_PACKAGE_ppp-mod-pppoe|CONFIG_PACKAGE_odhcpd-ipv6only|CONFIG_PACKAGE_kmod-tcp-bbr|CONFIG_PACKAGE_kmod-usb3|CONFIG_PACKAGE_kmod-fs-ext4|CONFIG_PACKAGE_etherwake|CONFIG_TARGET_SQUASHFS_BLOCK_SIZE)=" .config || true
+          grep -E "^(CONFIG_TARGET_qualcommax_ipq60xx_DEVICE_zn_m2|CONFIG_PACKAGE_nikki|CONFIG_PACKAGE_mihomo-meta|CONFIG_PACKAGE_luci-app-nikki|CONFIG_PACKAGE_adguardhome|CONFIG_PACKAGE_tailscale|CONFIG_PACKAGE_ppp|CONFIG_PACKAGE_ppp-mod-pppoe|CONFIG_PACKAGE_odhcpd-ipv6only|CONFIG_PACKAGE_luci-app-cpufreq|CONFIG_PACKAGE_dnsmasq-full|CONFIG_PACKAGE_firewall4|CONFIG_PACKAGE_kmod-tcp-bbr|CONFIG_PACKAGE_kmod-usb3|CONFIG_PACKAGE_kmod-fs-ext4|CONFIG_PACKAGE_etherwake|CONFIG_TARGET_SQUASHFS_BLOCK_SIZE)=" .config || true
           echo "=== Confirm Wi-Fi / Bloat Excluded ==="
           grep -E "(ath11k|wpad|btrfs|frpc|istore)" .config | grep "=y" || echo "OK: All Wi-Fi & bloat excluded"
 
@@ -128,10 +135,11 @@ jobs:
           cp -a "$OUT_DIR"/*zn_m2* "$OUT_DIR"/sha256sums dist/ || true
           [ -n "$MANIFEST" ] && cp -a "$MANIFEST" dist/
           printf '%s\n' \
-            "# ZN-M2 Minimal Firmware Build Summary" \
+            "# ZN-M2 Main-Router Edition Build Summary" \
+            "- **Edition**: Main-Router Edition (\`100.0.0.1/24\`, factory-reset & config-preserving upgrade ready)" \
             "- **Base**: ImmortalWrt \`${{ inputs.immortalwrt_ref || 'openwrt-25.12' }}\` (\`${OPENWRT_COMMIT}\`)" \
-            "- **Target**: \`qualcommax/ipq60xx\` (\`zn_m2\`, No-WiFi, USB3 + ext4 kept)" \
-            "- **Proxy Core**: Nikki (\`mihomo-meta\`) + AdGuardHome + Tailscale (trimmed single-binary)" \
+            "- **Target**: \`qualcommax/ipq60xx\` (\`zn_m2\`, No-WiFi, 864–1608 MHz cpufreq unlocked, USB3 + ext4 kept)" \
+            "- **Stack**: PPPoE + IPv6 \`/60\` RA/DHCPv6 + Hardened \`fw4\` + Dual-Stack DNS Guard + AdGuardHome v1.0.0 (zero-NAND-wear \`/tmp\` tmpfs) + Nikki (\`mihomo-meta\`) + Tailscale (trimmed single-binary) + Watchdog" \
             "- **Sysupgrade Size**: **${MIB} MiB** / 90.58 MiB usable UBI ceiling (est. free \`rootfs_data\`: **~${FREE_MIB} MiB**)" \
             "- **Installed Packages**: ${PKG_COUNT}" > dist/BUILD_SUMMARY.md
           cat dist/BUILD_SUMMARY.md
@@ -139,7 +147,7 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: zn-m2-nikki-immortalwrt-25.12-${{ env.OPENWRT_COMMIT }}
+          name: zn-m2-mainrouter-immortalwrt-25.12-${{ env.OPENWRT_COMMIT }}
           path: dist/
           retention-days: 30
 
@@ -147,6 +155,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.release_tag || format('zn-m2-nikki-{0}-r{1}', env.OPENWRT_COMMIT, github.run_number) }}
-          name: ZN-M2 Main/Side-Router Minimal (ImmortalWrt 25.12 + Nikki + PPPoE/IPv6 + 1.6GHz) - ${{ env.OPENWRT_COMMIT }} r${{ github.run_number }}
+          name: ZN-M2 Main-Router Edition (ImmortalWrt 25.12 + Nikki + PPPoE/IPv6 + 1.6GHz) - ${{ env.OPENWRT_COMMIT }} r${{ github.run_number }}
           body_path: dist/BUILD_SUMMARY.md
           files: dist/*

@@ -1,5 +1,5 @@
 # =====================================================================
-# ZN-M2 (IPQ6000 / 1GB RAM / 96.5MiB SLC NAND) — Pure Wired Main/Side-Router
+# ZN-M2 (IPQ6000 / 1GB RAM / 96.5MiB SLC NAND) — Pure Wired Main-Router Edition
 # ImmortalWrt 25.12 (Linux 6.12 LTS) + Nikki (mihomo) + AdGuardHome + Tailscale
 # No-WiFi | PPPoE + IPv6 RA/DHCPv6 Ready | 1.608GHz OC | USB3 + ext4 Kept
 # =====================================================================
