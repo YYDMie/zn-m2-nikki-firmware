@@ -118,7 +118,7 @@ if [ -f /etc/config/nikki ]; then
 	done
 	uci set nikki.mixin.mixin_file_content='1'
 
-	# Zero-leak split DNS: ensure default nameserver is overseas DoH and remove legacy CN+fallback
+	# Zero-leak split DNS: ensure default nameserver is single-ASN redundant Cloudflare DoH and remove legacy CN+fallback
 	i=0
 	while uci -q get "nikki.@nameserver[$i]" >/dev/null 2>&1; do
 		ns_type="$(uci -q get "nikki.@nameserver[$i].type")"
@@ -129,34 +129,41 @@ if [ -f /etc/config/nikki ]; then
 		if [ "$ns_type" = "nameserver" ]; then
 			ns_cur="$(uci -q get "nikki.@nameserver[$i].nameserver")"
 			case "$ns_cur" in
-				*223.5.5.5*|*223.6.6.6*|*119.29.29.29*)
+				*223.5.5.5*|*223.6.6.6*|*119.29.29.29*|*8.8.8.8*)
 					uci -q delete "nikki.@nameserver[$i].nameserver"
 					uci add_list "nikki.@nameserver[$i].nameserver=https://1.1.1.1/dns-query"
-					uci add_list "nikki.@nameserver[$i].nameserver=https://8.8.8.8/dns-query"
+					uci add_list "nikki.@nameserver[$i].nameserver=https://1.0.0.1/dns-query"
 					;;
 			esac
 		fi
 		i=$((i + 1))
 	done
 
-	# Expand CN nameserver-policy with apple-cn & microsoft@cn (before geolocation-!cn)
+	# Expand CN nameserver-policy with apple-cn & microsoft@cn (before geolocation-!cn) and keep !cn on single-ASN Cloudflare
 	i=0
 	while uci -q get "nikki.@nameserver_policy[$i]" >/dev/null 2>&1; do
 		pol_m="$(uci -q get "nikki.@nameserver_policy[$i].matcher")"
 		if [ "$pol_m" = "geosite:private,cn,geolocation-cn,category-collaborate-cn" ]; then
 			uci set "nikki.@nameserver_policy[$i].matcher=geosite:private,cn,geolocation-cn,category-collaborate-cn,apple-cn,microsoft@cn"
+		elif [ "$pol_m" = "geosite:geolocation-!cn" ]; then
+			uci -q delete "nikki.@nameserver_policy[$i].nameserver"
+			uci add_list "nikki.@nameserver_policy[$i].nameserver=https://1.1.1.1/dns-query"
+			uci add_list "nikki.@nameserver_policy[$i].nameserver=https://1.0.0.1/dns-query"
 		fi
 		i=$((i + 1))
 	done
 	uci commit nikki
 
-	# Ensure /etc/nikki/mixin.yaml has snssdk.com + apple-cn/microsoft@cn direct rules and no fallback-filter
+	# Ensure /etc/nikki/mixin.yaml has snssdk.com + whoami.akamai.net override + apple-cn/microsoft@cn direct rules
 	mkdir -p /etc/nikki
 	if [ ! -s /etc/nikki/mixin.yaml ]; then
 		cat <<'EOF' > /etc/nikki/mixin.yaml
 # ZN-M2 Main-Router Nikki Mixin (zero-leak split DNS, Apple/MS CN OCSP & snssdk direct)
 dns:
   nameserver-policy:
+    'whoami.akamai.net':
+      - https://1.1.1.1/dns-query
+      - https://1.0.0.1/dns-query
     '+.snssdk.com':
       - https://223.5.5.5/dns-query
       - https://223.6.6.6/dns-query
@@ -172,6 +179,7 @@ EOF
 			.dns = (.dns // {}) |
 			del(.dns."fallback-filter") |
 			.dns."nameserver-policy" = (.dns."nameserver-policy" // {}) |
+			.dns."nameserver-policy"."whoami.akamai.net" = ["https://1.1.1.1/dns-query", "https://1.0.0.1/dns-query"] |
 			(if (.dns."nameserver-policy" | has("+.snssdk.com")) then . else .dns."nameserver-policy"."+.snssdk.com" = ["https://223.5.5.5/dns-query", "https://223.6.6.6/dns-query"] end)
 		' /etc/nikki/mixin.yaml 2>/dev/null
 		for r in \
@@ -711,7 +719,7 @@ EOF
 			uci set "nikki.${sec}.enabled=1"
 			uci set "nikki.${sec}.type=nameserver"
 			uci add_list "nikki.${sec}.nameserver=https://1.1.1.1/dns-query"
-			uci add_list "nikki.${sec}.nameserver=https://8.8.8.8/dns-query"
+			uci add_list "nikki.${sec}.nameserver=https://1.0.0.1/dns-query"
 
 			while uci -q delete nikki.@nameserver_policy[0]; do :; done
 			sec="$(uci add nikki nameserver_policy)"
@@ -723,7 +731,7 @@ EOF
 			uci set "nikki.${sec}.enabled=1"
 			uci set "nikki.${sec}.matcher=geosite:geolocation-!cn"
 			uci add_list "nikki.${sec}.nameserver=https://1.1.1.1/dns-query"
-			uci add_list "nikki.${sec}.nameserver=https://8.8.8.8/dns-query"
+			uci add_list "nikki.${sec}.nameserver=https://1.0.0.1/dns-query"
 
 			uci set nikki.log.clear_at_stop='1'
 			uci set nikki.log.scheduled_clear='1'
