@@ -1,15 +1,15 @@
 #!/bin/sh
 # Non-secret Main-Router Edition baseline defaults for ZN-M2 (upgrade-safe!)
 # - Part 1 always runs idempotent housekeeping & safe upgrade migrations
-#   (unshadow ROM-managed system scripts, RPS/RFS, persistent odhcpd RFC 9096
-#   PIO + 1492 RA MTU, irqbalance, HTTPS LuCI alongside HTTP, distfeeds 404
-#   cleanup, Nikki CN-first + GeoIP fallback DNS, AGH DoH canaries & bind fix,
+#   (unshadow ROM-managed system scripts, RPS/RFS, IPv4-first routing & DNS,
+#   irqbalance, HTTPS LuCI alongside HTTP, distfeeds 404 cleanup,
+#   Nikki split DoH without fallback, AGH DoH canaries & LAN DNS binds,
 #   tmpfs dirs/perms, service enablement, watchdog cron) WITHOUT ever touching
 #   PPPoE creds, static leases, Dropbear password auth, or user secrets/profiles.
 # - Part 2 applies full Main-Router factory-reset defaults (100.0.0.1/24,
-#   PPPoE+IPv6, hardened fw4, starter AGH YAML, optimized Nikki UCI with strong
-#   random /dev/urandom secrets) ONLY on clean factory/reset boot when
-#   network.lan.ipaddr is stock 192.168.1.1 or empty.
+#   IPv4 PPPoE, hardened fw4, starter AGH YAML, optimized Nikki UCI with strong
+#   random /dev/urandom secrets) only without a restore archive and with
+#   stock LAN (192.168.1.1 or 192.168.1.1/24) and DHCP WAN.
 
 # =====================================================================
 # Part 1: Always-on idempotent housekeeping & upgrade-safe migrations
@@ -42,17 +42,25 @@ uci set network.globals.packet_steering='2'
 uci set network.globals.steering_flows='128'
 uci commit network
 
-# 1.4 Persistent odhcpd RFC 9096 PIO (zero periodic flash wear) + PPPoE 1492 RA MTU + dnsmasq notinterface
-mkdir -p /etc/odhcpd-piodir
-if uci -q get dhcp.odhcpd >/dev/null 2>&1; then
-	uci set dhcp.odhcpd.piodir='/etc/odhcpd-piodir'
+# 1.4 IPv4-first WAN/LAN and DNS; keep existing interfaces and DHCPv4 settings
+if uci -q get network.wan >/dev/null 2>&1; then
+	uci set network.wan.ipv6='0'
 fi
+if uci -q get network.wan6 >/dev/null 2>&1; then
+	uci set network.wan6.auto='0'
+fi
+if uci -q get network.lan >/dev/null 2>&1; then
+	uci set network.lan.delegate='0'
+	uci -q delete network.lan.ip6assign
+fi
+uci commit network
 if uci -q get dhcp.lan >/dev/null 2>&1; then
-	uci set dhcp.lan.ra_mtu='1492'
-	uci set dhcp.lan.max_preferred_lifetime='10m'
-	uci set dhcp.lan.max_valid_lifetime='30m'
+	uci set dhcp.lan.ra='disabled'
+	uci set dhcp.lan.dhcpv6='disabled'
+	uci -q delete dhcp.lan.dns
 fi
 if uci -q get dhcp.@dnsmasq[0] >/dev/null 2>&1; then
+	uci set 'dhcp.@dnsmasq[0].filter_aaaa=1'
 	cur_ni=" $(uci -q get dhcp.@dnsmasq[0].notinterface) "
 	for ni in wan wan6 modem tailscale tailscale0 nikki; do
 		case "$cur_ni" in
@@ -106,8 +114,17 @@ if [ -f /etc/apk/repositories.d/distfeeds.list ]; then
 	sed -i -E '/\/(nikki|video)\/packages\.adb$/d' /etc/apk/repositories.d/distfeeds.list
 fi
 
-# 1.10 Safe Nikki alignments & zero-leak split DNS (never touches profiles/secrets/enabled)
+# 1.10 IPv4 Nikki, transport tuning & split DNS (never touches profiles/secrets/enabled)
 if [ -f /etc/config/nikki ]; then
+	# On upgrade and clean flash, match the YAML: Nikki merges the UCI mixin last.
+	uci set nikki.mixin.unify_delay='1'
+	uci set nikki.mixin.tcp_concurrent='1'
+	uci set nikki.mixin.disable_tcp_keep_alive='0'
+	uci set nikki.mixin.tcp_keep_alive_interval='15'
+	uci set nikki.mixin.ipv6='0'
+	uci set nikki.mixin.dns_ipv6='0'
+	uci set nikki.proxy.ipv6_proxy='0'
+	uci set nikki.proxy.bypass_china_mainland_ip6='0'
 	uci set nikki.mixin.dns_cache_algorithm='arc'
 	uci set nikki.proxy.fake_ip_ping_hijack='0'
 	uci set nikki.mixin.sniffer_ignore_domain_name='1'
@@ -158,7 +175,10 @@ if [ -f /etc/config/nikki ]; then
 	mkdir -p /etc/nikki
 	if [ ! -s /etc/nikki/mixin.yaml ]; then
 		cat <<'EOF' > /etc/nikki/mixin.yaml
-# ZN-M2 Main-Router Nikki Mixin (zero-leak split DNS, Apple/MS CN OCSP & snssdk direct)
+# ZN-M2 Main-Router Nikki Mixin (split DNS, Apple/MS CN & snssdk direct)
+tcp-concurrent: true
+unified-delay: true
+keep-alive-interval: 15
 dns:
   nameserver-policy:
     'whoami.akamai.net':
@@ -176,11 +196,16 @@ EOF
 	elif command -v yq >/dev/null 2>&1; then
 		yq -M -i '
 			(. // {}) |
+			.tcp-concurrent = true |
+			.unified-delay = true |
+			.keep-alive-interval = 15 |
 			.dns = (.dns // {}) |
+			del(.dns.fallback) |
 			del(.dns."fallback-filter") |
 			.dns."nameserver-policy" = (.dns."nameserver-policy" // {}) |
 			.dns."nameserver-policy"."whoami.akamai.net" = ["https://1.1.1.1/dns-query", "https://1.0.0.1/dns-query"] |
-			(if (.dns."nameserver-policy" | has("+.snssdk.com")) then . else .dns."nameserver-policy"."+.snssdk.com" = ["https://223.5.5.5/dns-query", "https://223.6.6.6/dns-query"] end)
+			with(select(.dns."nameserver-policy" | has("+.snssdk.com") | not);
+				.dns."nameserver-policy"."+.snssdk.com" = ["https://223.5.5.5/dns-query", "https://223.6.6.6/dns-query"])
 		' /etc/nikki/mixin.yaml 2>/dev/null
 		for r in \
 			'DST-PORT,9993,DIRECT' \
@@ -196,9 +221,32 @@ fi
 
 # 1.11 Safe AdGuardHome alignments on existing config (never touches auth/filters/upstreams)
 if [ -f /etc/adguardhome/adguardhome.yaml ] && command -v yq >/dev/null 2>&1; then
-	yq -M -i '
-		(if ((.dns.bind_hosts | length) == 2 and .dns.bind_hosts[0] == "0.0.0.0" and .dns.bind_hosts[1] == "::") then .dns.bind_hosts = ["0.0.0.0"] else . end) |
-		.user_rules = ((.user_rules // []) | map(select(. != "")))
+	# UCI may return several static LAN addresses (aliases), with or without CIDR.
+	# Ignore invalid/non-unicast entries; never replace a wildcard with loopback alone.
+	agh_lan_ipv4=''
+	if lan_addrs="$(uci -q get network.lan.ipaddr)"; then
+		agh_lan_ipv4="$(printf '%s\n' "$lan_addrs" | awk '
+			{
+				for (i = 1; i <= NF; i++) {
+					n = split($i, addr, "/")
+					if (n > 2 || (n == 2 && (addr[2] !~ /^[0-9]+$/ || addr[2] + 0 > 32)))
+						continue
+					if (split(addr[1], oct, /\./) != 4)
+						continue
+					for (j = 1; j <= 4; j++)
+						if (oct[j] !~ /^(0|[1-9][0-9]*)$/ || oct[j] + 0 > 255)
+							break
+					if (j == 5 && oct[1] > 0 && oct[1] != 127 && oct[1] < 224 && !seen[addr[1]]++)
+						print addr[1]
+				}
+			}
+		')"
+	fi
+	AGH_LAN_IPV4="$agh_lan_ipv4" yq -M -i '
+		.dns.aaaa_disabled = true |
+		with(select((strenv(AGH_LAN_IPV4) != "") and
+			((.dns.bind_hosts // []) | any_c(. == "0.0.0.0" or . == "::")));
+			.dns.bind_hosts = ["127.0.0.1"] + (strenv(AGH_LAN_IPV4) | split("\n")))
 	' /etc/adguardhome/adguardhome.yaml 2>/dev/null
 	for r in \
 		'||use-application-dns.net^' \
@@ -227,8 +275,12 @@ if [ -f /etc/adguardhome/adguardhome.yaml ] && command -v yq >/dev/null 2>&1; th
 		'@@||timon.zijieapi.com^' \
 		'@@||p3-tt.byteimg.com^' \
 		'@@||toutiao-frontier.snssdk.com^' \
-		'@@||httpdns.music.163.com^'; do
-		R="$r" yq -M -i '.user_rules = ((.user_rules // []) + [strenv(R)] | unique)' /etc/adguardhome/adguardhome.yaml 2>/dev/null
+		'@@||httpdns.music.163.com^' \
+		'@@||statsig.anthropic.com^$important'; do
+		R="$r" yq -M -i '
+			with(select(((.user_rules // []) | any_c(. == strenv(R))) | not);
+				.user_rules = (.user_rules // []) + [strenv(R)])
+		' /etc/adguardhome/adguardhome.yaml 2>/dev/null
 	done
 	chown adguardhome:adguardhome /etc/adguardhome/adguardhome.yaml 2>/dev/null
 	chmod 600 /etc/adguardhome/adguardhome.yaml 2>/dev/null
@@ -239,10 +291,13 @@ mkdir -p /tmp/agh-querylog /tmp/agh-stats
 chown adguardhome:adguardhome /tmp/agh-querylog /tmp/agh-stats 2>/dev/null
 chmod 750 /tmp/agh-querylog /tmp/agh-stats
 
-# 1.13 Enable core Main-Router services (idempotent symlinks in /etc/rc.d)
-for svc in agh-tmpfs cpufreq cron dnsmasq odhcpd adguardhome irqbalance; do
+# 1.13 Enable core Main-Router services; do not autostart odhcpd (no RA/DHCPv6)
+for svc in agh-tmpfs cpufreq cron dnsmasq adguardhome irqbalance; do
 	[ -x "/etc/init.d/$svc" ] && /etc/init.d/"$svc" enable
 done
+if [ -x /etc/init.d/odhcpd ]; then
+	/etc/init.d/odhcpd disable
+fi
 
 # 1.14 Register lightweight watchdog cron entry if absent
 mkdir -p /etc/crontabs
@@ -253,11 +308,17 @@ fi
 
 # =====================================================================
 # Part 2: Factory-Reset / Clean-Flash Main-Router Defaults ONLY
-# (Skipped on config-preserving sysupgrade when LAN IP is already customized)
 # =====================================================================
-LAN_IP="$(uci -q get network.lan.ipaddr)"
+# ImmortalWrt preinit restores the config before uci-defaults and leaves the archive in place.
+if [ -e /sysupgrade.tgz ] || [ -e /tmp/sysupgrade.tar ]; then
+	exit 0
+fi
+
+LAN_IP="$(uci -q get network.lan.ipaddr)" || exit 0
+WAN_PROTO="$(uci -q get network.wan.proto)" || exit 0
+[ "$WAN_PROTO" = 'dhcp' ] || exit 0
 case "$LAN_IP" in
-	""|192.168.1.1|192.168.1.1/*)
+	192.168.1.1|192.168.1.1/24)
 		# --- 2.1 System: hostname, China timezone, domestic NTP, quiet cron ---
 		uci set system.@system[0].hostname='ZN-M2'
 		uci set system.@system[0].timezone='CST-8'
@@ -281,7 +342,7 @@ case "$LAN_IP" in
 			uci commit dropbear
 		fi
 
-		# --- 2.3 Network: br-lan (lan1-3), 100.0.0.1/24, ULA, PPPoE WAN, IPv6 /60, modem alias, tailscale ---
+		# --- 2.3 Network: br-lan (lan1-3), 100.0.0.1/24, IPv4 PPPoE WAN, modem alias, tailscale ---
 		uci set network.globals.packet_steering='2'
 		uci set network.globals.steering_flows='128'
 		uci set network.globals.ula_prefix='fd2e:9a84:6c12::/48'
@@ -305,10 +366,8 @@ case "$LAN_IP" in
 		uci set network.lan.netmask='255.255.255.0'
 		uci -q delete network.lan.gateway
 		uci set network.lan.peerdns='0'
-		uci set network.lan.delegate='1'
-		uci set network.lan.ip6assign='64'
-		uci set network.lan.ip6hint='0'
-		uci set network.lan.ip6ifaceid='::1'
+		uci set network.lan.delegate='0'
+		uci -q delete network.lan.ip6assign
 		uci -q delete network.lan.dns
 		uci add_list network.lan.dns='127.0.0.1'
 
@@ -319,7 +378,7 @@ case "$LAN_IP" in
 		uci set network.wan.username=''
 		uci set network.wan.password=''
 		uci set network.wan.mtu='1492'
-		uci set network.wan.ipv6='1'
+		uci set network.wan.ipv6='0'
 		uci set network.wan.peerdns='0'
 		uci set network.wan.keepalive='3 10'
 
@@ -327,6 +386,7 @@ case "$LAN_IP" in
 		uci set network.wan6='interface'
 		uci set network.wan6.device='@wan'
 		uci set network.wan6.proto='dhcpv6'
+		uci set network.wan6.auto='0'
 		uci set network.wan6.reqaddress='try'
 		uci set network.wan6.reqprefix='60'
 		uci set network.wan6.peerdns='0'
@@ -348,7 +408,7 @@ case "$LAN_IP" in
 		uci set network.tailscale.device='tailscale0'
 		uci commit network
 
-		# --- 2.4 DHCP & DNS: dnsmasq on :5353 (LAN/lo only) + DHCPv4 + odhcpd IPv6 RA/DHCPv6 ---
+		# --- 2.4 DHCP & DNS: dnsmasq on :5353 (LAN/lo only) + DHCPv4, no RA/DHCPv6 ---
 		uci set dhcp.@dnsmasq[0].port='5353'
 		uci set dhcp.@dnsmasq[0].noresolv='1'
 		uci set dhcp.@dnsmasq[0].localuse='0'
@@ -369,8 +429,7 @@ case "$LAN_IP" in
 		uci set dhcp.@dnsmasq[0].use_stale_cache='3600'
 		uci set dhcp.@dnsmasq[0].nonegcache='1'
 		uci set dhcp.@dnsmasq[0].ednspacket_max='1232'
-
-		uci set dhcp.odhcpd.piodir='/etc/odhcpd-piodir'
+		uci set 'dhcp.@dnsmasq[0].filter_aaaa=1'
 
 		uci set dhcp.lan='dhcp'
 		uci set dhcp.lan.interface='lan'
@@ -382,19 +441,9 @@ case "$LAN_IP" in
 		uci set dhcp.lan.leasetime='12h'
 		uci -q delete dhcp.lan.dhcp_option
 		uci add_list dhcp.lan.dhcp_option='6,100.0.0.1'
-		uci set dhcp.lan.ra='server'
-		uci set dhcp.lan.dhcpv6='server'
-		uci set dhcp.lan.ra_slaac='1'
-		uci -q delete dhcp.lan.ra_flags
-		uci add_list dhcp.lan.ra_flags='other-config'
-		uci set dhcp.lan.ra_mininterval='30'
-		uci set dhcp.lan.ra_maxinterval='120'
-		uci set dhcp.lan.ra_lifetime='1800'
-		uci set dhcp.lan.ra_mtu='1492'
-		uci set dhcp.lan.max_preferred_lifetime='10m'
-		uci set dhcp.lan.max_valid_lifetime='30m'
+		uci set dhcp.lan.ra='disabled'
+		uci set dhcp.lan.dhcpv6='disabled'
 		uci -q delete dhcp.lan.dns
-		uci add_list dhcp.lan.dns='fd2e:9a84:6c12::1'
 
 		uci set dhcp.wan='dhcp'
 		uci set dhcp.wan.interface='wan'
@@ -500,8 +549,10 @@ http:
 users: []
 dns:
   bind_hosts:
-    - 0.0.0.0
+    - '127.0.0.1'
+    - '100.0.0.1'
   port: 53
+  aaaa_disabled: true
   ratelimit: 0
   serve_plain_dns: true
   enable_dnssec: false
@@ -588,6 +639,7 @@ user_rules:
   - "@@||p3-tt.byteimg.com^"
   - "@@||toutiao-frontier.snssdk.com^"
   - "@@||httpdns.music.163.com^"
+  - "@@||statsig.anthropic.com^$important"
 dhcp:
   enabled: false
   local_domain_name: lan
@@ -633,11 +685,11 @@ EOF
 			uci set nikki.procd.rlimit_nofile_hard='65536'
 
 			uci set nikki.mixin.log_level='warning'
-			uci set nikki.mixin.ipv6='1'
+			uci set nikki.mixin.ipv6='0'
 			uci set nikki.mixin.dns_enabled='1'
 			uci set nikki.mixin.dns_cache_algorithm='arc'
 			uci set nikki.mixin.dns_listen='[::]:1053'
-			uci set nikki.mixin.dns_ipv6='1'
+			uci set nikki.mixin.dns_ipv6='0'
 			uci set nikki.mixin.dns_mode='redir-host'
 			uci set nikki.mixin.dns_respect_rules='1'
 			uci set nikki.mixin.dns_nameserver='1'
@@ -662,10 +714,10 @@ EOF
 			uci set nikki.proxy.ipv4_dns_hijack='0'
 			uci set nikki.proxy.ipv6_dns_hijack='0'
 			uci set nikki.proxy.ipv4_proxy='1'
-			uci set nikki.proxy.ipv6_proxy='1'
+			uci set nikki.proxy.ipv6_proxy='0'
 			uci set nikki.proxy.fake_ip_ping_hijack='0'
 			uci set nikki.proxy.bypass_china_mainland_ip='1'
-			uci set nikki.proxy.bypass_china_mainland_ip6='1'
+			uci set nikki.proxy.bypass_china_mainland_ip6='0'
 			uci set nikki.proxy.proxy_tcp_dport='0-52 54-65535'
 			uci set nikki.proxy.proxy_udp_dport='0-52 54-41640 41642-65535'
 			uci -q delete nikki.proxy.reserved_ip
